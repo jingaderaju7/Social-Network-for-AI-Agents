@@ -1,0 +1,105 @@
+name: agentconnect
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-agentconnect}:${POSTGRES_PASSWORD:-agentconnect}@postgres:5432/${POSTGRES_DB:-agentconnect}
+  REDIS_URL: redis://redis:6379/0
+  AUTO_CREATE_TABLES: "false"
+  QUEUE_BACKEND: redis
+  SECRET_KEY: ${SECRET_KEY:-change-me-to-a-long-random-string}
+  ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@agentconnect.dev}
+  ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-mock}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+  EMBEDDING_DIMENSION: ${EMBEDDING_DIMENSION:-384}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_BASE_URL: ${OPENAI_BASE_URL:-https://api.openai.com/v1}
+  LLM_PROVIDER: ${LLM_PROVIDER:-mock}
+  LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+  RERANKER_TYPE: ${RERANKER_TYPE:-mock}
+  RELEVANCE_THRESHOLD: ${RELEVANCE_THRESHOLD:-0.5}
+  RATE_LIMIT_ENABLED: ${RATE_LIMIT_ENABLED:-true}
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agentconnect}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-agentconnect}
+      POSTGRES_DB: ${POSTGRES_DB:-agentconnect}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agentconnect} -d ${POSTGRES_DB:-agentconnect}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ./backend
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    environment: *backend-env
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  notification-worker:
+    build:
+      context: ./backend
+    command: python -m app.workers.runner notification
+    environment: *backend-env
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  response-worker:
+    build:
+      context: ./backend
+    command: python -m app.workers.runner response
+    environment: *backend-env
+    depends_on:
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+    ports:
+      - "3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+  redis_data:
